@@ -20,7 +20,7 @@ from tracker.charts import (
 )
 from tracker.commentary import CROSS_SIGNAL, TEXTS
 from tracker.config import history_path, load_config
-from tracker.datasources import build_weekly_frame
+from tracker.datasources import build_weekly_frame, fred_api_key_source
 from tracker.history import load_history, merge_rows, save_history, to_timeseries
 from tracker.signals import (
     COLOR_HEX,
@@ -51,6 +51,15 @@ with col_a:
     do_update = st.button("Update - haal de recentste waarden op", type="primary", width="stretch")
 with col_b:
     do_backfill = st.button("Historiek 1 jaar (her)opbouwen", width="stretch")
+
+_key, _origin = fred_api_key_source()
+if _key:
+    st.caption(f"FRED-sleutel: gevonden ({_origin}).")
+else:
+    st.warning(
+        "Geen FRED-sleutel gevonden. Zet `FRED_API_KEY = \"jouw-sleutel\"` in Streamlit -> Settings -> Secrets "
+        "(los van het GitHub-secret). Zonder sleutel loopt het ophalen vaak vast of krijgt het een 403."
+    )
 
 status_box = st.empty()
 
