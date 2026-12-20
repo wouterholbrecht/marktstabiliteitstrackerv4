@@ -38,25 +38,38 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 # ---------------------------------------------------------------------------
 # FRED
 # ---------------------------------------------------------------------------
-def fred_api_key() -> str | None:
-    """API-sleutel uit de omgeving (GitHub Actions) of uit st.secrets (Streamlit)."""
+def fred_api_key_source() -> tuple[str | None, str]:
+    """(sleutel, herkomst). Herkomst: 'omgevingsvariabele', 'Streamlit-secret' of 'niet gevonden'."""
     key = os.environ.get("FRED_API_KEY", "").strip()
     if key:
-        return key
+        return key, "omgevingsvariabele"
     try:  # enkel beschikbaar als de code in Streamlit draait en er secrets zijn
         import streamlit as st
 
-        return str(st.secrets["FRED_API_KEY"]).strip() or None
+        key = str(st.secrets["FRED_API_KEY"]).strip()
+        if key:
+            return key, "Streamlit-secret"
     except Exception:  # noqa: BLE001
-        return None
+        pass
+    return None, "niet gevonden"
 
 
-def _get_with_retry(url: str, *, params: dict, headers: dict, attempts: int = 4) -> requests.Response:
+def fred_api_key() -> str | None:
+    """API-sleutel uit de omgeving (GitHub Actions) of uit st.secrets (Streamlit)."""
+    return fred_api_key_source()[0]
+
+
+def _scrub(text: str, key: str | None) -> str:
+    """Verwijder de sleutel uit foutmeldingen (urllib3 zet de volledige URL in sommige meldingen)."""
+    return text.replace(key, "***") if key else text
+
+
+def _get_with_retry(url: str, *, params: dict, headers: dict, attempts: int = 3) -> requests.Response:
     """GET met exponentiele backoff op tijdelijke fouten (time-out, 429, 5xx)."""
     last: Exception | None = None
     for i in range(attempts):
         try:
-            resp = requests.get(url, params=params, headers=headers, timeout=60)
+            resp = requests.get(url, params=params, headers=headers, timeout=45)
             if resp.status_code in RETRY_STATUS:
                 last = requests.HTTPError(f"{resp.status_code} voor {url}", response=resp)
             else:
@@ -75,7 +88,12 @@ def _fetch_fred_api(series_id: str, start: dt.date, key: str) -> pd.Series:
                 "observation_start": start.isoformat()},
         headers={"User-Agent": USER_AGENT},
     )
-    resp.raise_for_status()
+    if resp.status_code != 200:
+        try:
+            msg = resp.json().get("error_message", "")
+        except Exception:  # noqa: BLE001
+            msg = ""
+        raise RuntimeError(f"HTTP {resp.status_code} {msg}".strip())
     obs = resp.json().get("observations", [])
     if not obs:
         return pd.Series(dtype="float64", name=series_id)
@@ -111,14 +129,23 @@ def fetch_fred(series_id: str, start: dt.date) -> pd.Series:
     """Dagelijkse FRED-reeks als pandas Series (index = datum, float waarden).
 
     Volgorde: officiele API (met sleutel) -> publieke CSV-endpoint als terugval.
+    Bij een fout bevat de melding beide pogingen, zodat je ziet welke route faalde.
     """
-    key = fred_api_key()
+    key, origin = fred_api_key_source()
+    problems: list[str] = []
     if key:
         try:
             return _fetch_fred_api(series_id, start, key)
         except Exception as exc:  # noqa: BLE001
-            print(f"[fred] API faalde voor {series_id}: {exc}; probeer CSV-endpoint.", file=sys.stderr)
-    return _fetch_fred_csv(series_id, start)
+            problems.append(f"API (sleutel via {origin}): {_scrub(str(exc), key)}")
+            print(f"[fred] {problems[-1]}; probeer CSV-endpoint.", file=sys.stderr)
+    else:
+        problems.append("geen FRED_API_KEY gevonden (niet als omgevingsvariabele, niet in Streamlit-secrets)")
+    try:
+        return _fetch_fred_csv(series_id, start)
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"CSV-link: {_scrub(str(exc), key)}")
+        raise RuntimeError(f"FRED-reeks {series_id} niet op te halen. " + " | ".join(problems)) from None
 
 
 # ---------------------------------------------------------------------------
