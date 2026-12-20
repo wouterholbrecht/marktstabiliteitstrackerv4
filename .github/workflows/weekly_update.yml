@@ -1,0 +1,64 @@
+name: Weekly history update
+
+on:
+  schedule:
+    - cron: "30 22 * * 5"   # vrijdag 22:30 UTC, na de Amerikaanse slotkoersen
+    - cron: "0 7 * * 1"     # maandag 07:00 UTC: vult nog niet gepubliceerde vrijdagcijfers aan (OAS komt met 1 dag vertraging)
+  workflow_dispatch:         # handmatig starten via Actions -> Run workflow
+    inputs:
+      backfill:
+        description: "Volledige historiek (1 jaar) opnieuw opbouwen"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write            # nodig om data/history.csv terug te committen
+
+concurrency:
+  group: weekly-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Controleer FRED-secret
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: |
+          if [ -z "$FRED_API_KEY" ]; then
+            echo "::error::Het secret FRED_API_KEY ontbreekt. Voeg het toe onder Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Update history
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          BACKFILL: ${{ inputs.backfill }}
+        run: |
+          if [ "$BACKFILL" = "true" ]; then
+            python scripts/update.py --backfill
+          else
+            python scripts/update.py --weeks 4
+          fi
+
+      - name: Commit wijzigingen
+        run: |
+          if [ -n "$(git status --porcelain data/history.csv)" ]; then
+            git config user.name "tracker-bot"
+            git config user.email "tracker-bot@users.noreply.github.com"
+            git add data/history.csv
+            git commit -m "Weekly update history.csv"
+            git push
+          else
+            echo "Geen wijzigingen"
+          fi
